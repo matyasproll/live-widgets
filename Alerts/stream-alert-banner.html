@@ -1,0 +1,675 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Stream Alert Banner</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@600;700&display=swap');
+
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: transparent; overflow: hidden;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  }
+
+  .stage {
+    position: relative; width: 100%; height: 100%;
+    display: flex; align-items: flex-start; justify-content: center;
+    padding-top: 60px; box-sizing: border-box;
+  }
+
+  /* Banner is driven by a state machine: .opening → .visible → .closing.
+     This lets the visible phase last for an arbitrary duration (e.g. a long
+     ticker message) without distorting the open/close timing. */
+  .banner {
+    position: relative; width: 580px; height: 96px;
+    border-radius: 12px; background: #0D0D0D; overflow: hidden;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.45), 0 0 0 1px rgba(255,255,255,0.04) inset;
+    transform-origin: center center;
+    will-change: transform, opacity, clip-path;
+    opacity: 0;
+    clip-path: inset(0 42% 0 42% round 12px);
+    transform: translateY(10px) scale(0.96);
+  }
+  /* Grows vertically when a donation/sub message is attached */
+  .banner.has-message { height: auto; min-height: 96px; }
+
+  .banner.opening { animation: banner-open  1.5s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+  .banner.visible {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    clip-path: inset(0 0 0 0 round 12px);
+  }
+  .banner.closing { animation: banner-close 0.65s cubic-bezier(0.64, 0, 0.78, 0) forwards; }
+
+  @keyframes banner-open {
+    from { opacity: 0; transform: translateY(10px) scale(0.96);
+           clip-path: inset(0 42% 0 42% round 12px); }
+    to   { opacity: 1; transform: translateY(0)    scale(1);
+           clip-path: inset(0 0 0 0 round 12px); }
+  }
+  @keyframes banner-close {
+    from { opacity: 1; transform: translateY(0)    scale(1);
+           clip-path: inset(0 0 0 0 round 12px); }
+    to   { opacity: 0; transform: translateY(-6px) scale(0.98);
+           clip-path: inset(0 46% 0 46% round 12px); }
+  }
+
+  .banner canvas {
+    position: absolute; inset: 0; display: block;
+    width: 100% !important; height: 100% !important;
+  }
+
+  .vignette {
+    position: absolute; inset: 0; pointer-events: none; z-index: 2;
+    background: linear-gradient(180deg, rgba(255,255,255,0.04) 0%, transparent 35%,
+                transparent 65%, rgba(0,0,0,0.28) 100%);
+  }
+
+  .content {
+    position: relative; z-index: 3; height: 100%;
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+    padding: 14px 24px 12px; box-sizing: border-box;
+    color: #F5F5F0; text-align: center;
+  }
+
+  .eyebrow {
+    font-size: 11px; font-weight: 600; letter-spacing: 0.22em;
+    text-transform: uppercase; color: #F5F5F0; line-height: 1;
+    text-shadow: 0 1px 2px rgba(0,0,0,0.5);
+    opacity: 0;
+  }
+  .banner.opening .eyebrow {
+    animation: text-appear 0.6s cubic-bezier(0.22, 1, 0.36, 1) 0.18s both;
+  }
+  .banner.visible .eyebrow { opacity: 1; transform: translateY(0); }
+  .banner.closing .eyebrow {
+    animation: text-vanish 0.5s cubic-bezier(0.64, 0, 0.78, 0) both;
+  }
+
+  .primary {
+    flex: 1; width: 100%; min-width: 0; margin-top: 4px;
+    display: flex; align-items: center; justify-content: center; gap: 16px;
+    opacity: 0;
+  }
+  .banner.opening .primary {
+    animation: text-appear 0.6s cubic-bezier(0.22, 1, 0.36, 1) 0.32s both;
+  }
+  .banner.visible .primary { opacity: 1; transform: translateY(0); }
+  .banner.closing .primary {
+    animation: text-vanish 0.5s cubic-bezier(0.64, 0, 0.78, 0) both;
+  }
+
+  .primary .number, .primary .name {
+    font-size: 34px; font-weight: 700; letter-spacing: -0.005em;
+    line-height: 1.2; white-space: nowrap;
+    text-shadow: 0 1px 3px rgba(0,0,0,0.55), 0 0 14px rgba(0,0,0,0.35);
+  }
+  .primary .name {
+    color: #F5F5F0; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .primary .number {
+    color: var(--accent, #FDE68A); flex-shrink: 0;
+    text-shadow: 0 1px 3px rgba(0,0,0,0.55), 0 0 18px var(--accent-glow, rgba(253,230,138,0.45));
+  }
+  .primary .divider {
+    width: 1px; height: 32px; flex-shrink: 0;
+    background: rgba(245,245,240,0.7);
+  }
+
+  .banner.type-sub    { --accent: #FEF3C7; --accent-glow: rgba(254,243,199,0.55); }
+  .banner.type-donate { --accent: #FCD34D; --accent-glow: rgba(252,211,77,0.55); }
+
+  /* Ticker row — single-line marquee that scrolls the full message right-to-left.
+     Visible only when .has-message is set; banner expands to fit. The visible
+     phase of the state machine is timed to the scroll duration so the full text
+     always makes it across, no matter how long. */
+  .message-track {
+    display: none;
+    position: relative;
+    width: 100%; height: 32px;
+    margin-top: 6px;
+    overflow: hidden;
+  }
+  .banner.has-message .message-track { display: block; }
+  .banner.has-message .content       { padding-bottom: 14px; }
+
+  .message-scroll {
+    position: absolute;
+    left: 100%; top: 50%;
+    transform: translate(0, -50%);
+    white-space: nowrap;
+    font-size: 20px; font-weight: 500; line-height: 1;
+    color: #F5F5F0;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+  }
+  .banner.has-message.visible .message-scroll {
+    animation: ticker-scroll var(--ticker-duration, 12s) linear forwards;
+  }
+
+  @keyframes ticker-scroll {
+    from { transform: translate(0, -50%); }
+    to   { transform: translate(calc(-100% - 590px), -50%); }
+  }
+
+  @keyframes text-appear {
+    from { opacity: 0; transform: translateY(6px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes text-vanish {
+    from { opacity: 1; transform: translateY(0); }
+    to   { opacity: 0; transform: translateY(-4px); }
+  }
+</style>
+</head>
+<body>
+
+<div class="stage">
+  <div class="banner">
+    <div class="vignette"></div>
+    <div class="content">
+      <div class="eyebrow">New Follower</div>
+      <div class="primary"><span class="name"></span></div>
+      <div class="message-track"><span class="message-scroll"></span></div>
+    </div>
+  </div>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.170.0/build/three.module.js" } }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+const CONFIG = {
+  width: 580, height: 96,
+  cellScale: 1.1, patternScale: 3.0, flowSpeed: 0.18, cellDrift: 0.45,
+  borderThickness: 0.012, borderDarkness: 0.04,
+  rimBrightness: 0.45, rimWidth: 0.004,
+  innerShadeAmount: 0.18, cornerRound: 0.020,
+  saturationBoost: 1.15, grainAmount: 0.020, iridescenceMix: 0.28,
+  colorDark: '#0D0D0D',
+  color1: '#1E3A8A', color2: '#2A90BE', color3: '#67E8F9',
+};
+
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', alpha: false });
+renderer.setPixelRatio(1);
+renderer.setSize(CONFIG.width, CONFIG.height, false);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.querySelector('.banner').prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.Camera();
+
+const VERT = `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+
+const FRAG = `
+precision highp float;
+
+uniform float uTime;
+uniform vec2  uResolution;
+uniform float uCellScale, uPatternScale, uFlowSpeed, uCellDrift;
+uniform float uBorderThickness, uBorderDarkness, uRimBrightness, uRimWidth;
+uniform float uInnerShade, uCornerRound, uSatBoost, uGrainAmount, uIridescence;
+uniform vec3  uColorDark, uColor1, uColor2, uColor3;
+
+varying vec2 vUv;
+
+float hash11(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+vec2 hash22(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.xx + p3.yz) * p3.zy);
+}
+
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash11(i + vec2(0.0, 0.0)), hash11(i + vec2(1.0, 0.0)), u.x),
+    mix(hash11(i + vec2(0.0, 1.0)), hash11(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float fbm(vec2 p) {
+  float v = 0.0;
+  float a = 0.5;
+  mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
+  for (int i = 0; i < 5; i++) {
+    v += a * vnoise(p);
+    p  = rot * p * 2.0 + vec2(57.3, 19.7);
+    a *= 0.5;
+  }
+  return v;
+}
+
+float pattern(vec2 p, float t) {
+  vec2 q = vec2(fbm(p), fbm(p + vec2(5.2, 1.3)));
+  vec2 r = vec2(fbm(p + 4.0 * q + vec2(1.7, 9.2) + t * 0.13),
+                fbm(p + 4.0 * q + vec2(8.3, 2.8) + t * 0.11));
+  return fbm(p + 4.0 * r);
+}
+
+float smin(float a, float b, float k) {
+  float h = max(k - abs(a - b), 0.0) / max(k, 1e-5);
+  return min(a, b) - h * h * k * 0.25;
+}
+
+vec3 voronoi(vec2 x, float t, float cornerK) {
+  vec2 n = floor(x);
+  vec2 f = fract(x);
+  vec2 mg, mr;
+  float md = 8.0;
+
+  for (int j = -1; j <= 1; j++)
+  for (int i = -1; i <= 1; i++) {
+    vec2 g = vec2(float(i), float(j));
+    vec2 o = hash22(n + g);
+    o = 0.5 + 0.5 * sin(t * 0.4 + 6.2831 * o);
+    vec2 r = g + o - f;
+    float d = dot(r, r);
+    if (d < md) { md = d; mr = r; mg = g; }
+  }
+
+  md = 8.0;
+  for (int j = -2; j <= 2; j++)
+  for (int i = -2; i <= 2; i++) {
+    vec2 g = mg + vec2(float(i), float(j));
+    vec2 o = hash22(n + g);
+    o = 0.5 + 0.5 * sin(t * 0.4 + 6.2831 * o);
+    vec2 r = g + o - f;
+    vec2 diff = mr - r;
+    if (dot(diff, diff) > 0.00001) {
+      float d = dot(0.5 * (mr + r), normalize(r - mr));
+      md = smin(md, d, cornerK);
+    }
+  }
+
+  float cellHash = hash11(n + mg);
+  return vec3(md, cellHash, 0.0);
+}
+
+vec3 palette(float t) {
+  t = fract(t);
+  float s = t * 4.0;
+  if (s < 1.0) return mix(uColorDark, uColor1, smoothstep(0.0, 1.0, s));
+  if (s < 2.0) return mix(uColor1,    uColor2, smoothstep(0.0, 1.0, s - 1.0));
+  if (s < 3.0) return mix(uColor2,    uColor3, smoothstep(0.0, 1.0, s - 2.0));
+                return mix(uColor3, uColorDark, smoothstep(0.0, 1.0, s - 3.0));
+}
+
+void main() {
+  vec2 uv = vUv;
+  uv.x *= uResolution.x / uResolution.y;
+  float t = uTime * uFlowSpeed;
+
+  vec2 globalFlow = vec2(fbm(uv * 0.4 + t * 0.10),
+                         fbm(uv * 0.4 + vec2(7.3) - t * 0.08)) * uCellDrift;
+
+  vec3 vor = voronoi((uv + globalFlow) * uCellScale, t, uCornerRound);
+  float edgeDist = vor.x;
+  float cellHash = vor.y;
+
+  vec2 patternUV = (uv + globalFlow * 0.5) * uPatternScale
+                 + vec2(cellHash * 100.0, cellHash * 73.0);
+  float p = pattern(patternUV, t);
+
+  float colorIdx = 0.7 * p + cellHash + 0.04 * t;
+  vec3 col = palette(colorIdx);
+  vec3 iridescent = palette(colorIdx + 0.18 + 0.1 * p);
+  col = mix(col, iridescent, uIridescence);
+
+  float lum = dot(col, vec3(0.299, 0.587, 0.114));
+  col = mix(vec3(lum), col, uSatBoost);
+
+  float aa = fwidth(edgeDist) * 1.5;
+  float wall = smoothstep(uBorderThickness - aa, uBorderThickness + aa, edgeDist);
+  col *= mix(uBorderDarkness, 1.0, wall);
+
+  float rimInner = uBorderThickness + aa;
+  float rimOuter = uBorderThickness + uRimWidth + aa;
+  float rim = smoothstep(rimInner, rimInner + aa * 2.0, edgeDist)
+            * (1.0 - smoothstep(rimOuter, rimOuter + aa * 2.0, edgeDist));
+  col += rim * uRimBrightness * iridescent;
+
+  float innerShade = smoothstep(uBorderThickness, uBorderThickness * 4.0, edgeDist);
+  col *= mix(1.0 - uInnerShade, 1.0, innerShade);
+
+  float grain = (hash11(uv * 1500.0 + t * 60.0) - 0.5) * uGrainAmount;
+  col += grain;
+
+  gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+`;
+
+const material = new THREE.ShaderMaterial({
+  vertexShader: VERT, fragmentShader: FRAG,
+  uniforms: {
+    uTime:           { value: 0 },
+    uResolution:     { value: new THREE.Vector2(CONFIG.width, CONFIG.height) },
+    uCellScale:      { value: CONFIG.cellScale },
+    uPatternScale:   { value: CONFIG.patternScale },
+    uFlowSpeed:      { value: CONFIG.flowSpeed },
+    uCellDrift:      { value: CONFIG.cellDrift },
+    uBorderThickness:{ value: CONFIG.borderThickness },
+    uBorderDarkness: { value: CONFIG.borderDarkness },
+    uRimBrightness:  { value: CONFIG.rimBrightness },
+    uRimWidth:       { value: CONFIG.rimWidth },
+    uInnerShade:     { value: CONFIG.innerShadeAmount },
+    uCornerRound:    { value: CONFIG.cornerRound },
+    uSatBoost:       { value: CONFIG.saturationBoost },
+    uGrainAmount:    { value: CONFIG.grainAmount },
+    uIridescence:    { value: CONFIG.iridescenceMix },
+    uColorDark:      { value: new THREE.Color(CONFIG.colorDark) },
+    uColor1:         { value: new THREE.Color(CONFIG.color1) },
+    uColor2:         { value: new THREE.Color(CONFIG.color2) },
+    uColor3:         { value: new THREE.Color(CONFIG.color3) },
+  },
+});
+scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material));
+
+// Render on demand — the shader is paused between alerts so it stops eating
+// GPU when the banner is invisible. One initial render compiles the program
+// so the first alert doesn't show a blank frame.
+const clock = new THREE.Clock();
+let rafId = null;
+function renderOnce() {
+  material.uniforms.uTime.value = clock.getElapsedTime();
+  renderer.render(scene, camera);
+}
+function loop() { renderOnce(); rafId = requestAnimationFrame(loop); }
+renderOnce();
+
+window.shaderApi = {
+  start() { if (rafId === null) loop(); },
+  stop()  { if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; } },
+  setPalette(c1, c2, c3) {
+    material.uniforms.uColor1.value.set(c1);
+    material.uniforms.uColor2.value.set(c2);
+    material.uniforms.uColor3.value.set(c3);
+  },
+};
+window.dispatchEvent(new Event('shaderready'));
+</script>
+
+<script>
+(function () {
+  const banner        = document.querySelector('.banner');
+  const eyebrowEl     = document.querySelector('.eyebrow');
+  const primaryEl     = document.querySelector('.primary');
+  const messageScroll = document.querySelector('.message-scroll');
+
+  const PALETTES = {
+    follower: ['#1E3A8A', '#2A90BE', '#67E8F9'],
+    sub:      ['#5B1E1E', '#DC2626', '#FCA5A5'],
+    donate:   ['#0F4C34', '#10B981', '#A7F3D0'],
+  };
+
+  const ESC_MAP = { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' };
+  const escapeHTML = s => String(s).replace(/[&<>"']/g, c => ESC_MAP[c]);
+
+  // ---- Sound ----
+  const audioByType = {};
+  let soundVolume = 0.8;
+
+  const extractUrl = v => !v ? null : (typeof v === 'string' ? v : (v.url || null));
+
+  function preloadSound(type, url) {
+    if (!url) { delete audioByType[type]; return; }
+    const a = new Audio(url);
+    a.preload = 'auto';
+    a.volume = soundVolume;
+    audioByType[type] = a;
+  }
+
+  function applyFieldData(fd) {
+    if (!fd) return;
+    if (typeof fd.soundVolume === 'number') soundVolume = fd.soundVolume / 100;
+    preloadSound('follower', extractUrl(fd.soundFollower));
+    preloadSound('sub',      extractUrl(fd.soundSub));
+    preloadSound('donate',   extractUrl(fd.soundDonate));
+  }
+
+  function playSound(type) {
+    const a = audioByType[type];
+    if (!a) return;
+    a.currentTime = 0;
+    a.volume = soundVolume;
+    a.play().catch(() => {});
+  }
+
+  // Autoplay policy: browsers require a user gesture before audio plays. OBS
+  // with "Control audio via OBS" bypasses this — this unlock is for SE editor
+  // preview where the user must click once before testing.
+  let audioUnlocked = false;
+  function unlockAudio() {
+    if (audioUnlocked) return;
+    audioUnlocked = true;
+    Object.values(audioByType).forEach(a => {
+      a.muted = true;
+      const p = a.play();
+      if (p && p.then) p.then(() => { a.pause(); a.currentTime = 0; a.muted = false; })
+                       .catch(() => { a.muted = false; });
+    });
+  }
+  ['click', 'touchstart', 'keydown'].forEach(ev =>
+    window.addEventListener(ev, unlockAudio, { once: true, capture: true }));
+
+  // ---- Formatting ----
+  const CURRENCY_SYMBOL = { USD:'$', EUR:'€', GBP:'£', CZK:'Kč' };
+
+  function formatAmount(amount, currency) {
+    const sym = CURRENCY_SYMBOL[currency] || currency || '$';
+    const num = Number(amount) || 0;
+    const str = Number.isInteger(num) ? String(num) : num.toFixed(2);
+    return currency === 'CZK' ? `${str} ${sym}` : `${sym}${str}`;
+  }
+
+  function formatJob(job) {
+    const msg = (typeof job.message === 'string') ? job.message.trim() : '';
+    if (job.type === 'follower') return { eyebrow: 'New Follower', name: job.name };
+    if (job.type === 'sub') {
+      if (job.isGift) {
+        const n = Number(job.giftCount) || 1;
+        return { eyebrow: 'Gifted Subs', number: `${n} ${n === 1 ? 'sub' : 'subs'}`, name: job.name, message: msg };
+      }
+      return { eyebrow: 'New Sub', name: job.name, message: msg };
+    }
+    if (job.type === 'donate') {
+      return { eyebrow: 'New Donation', number: formatAmount(job.amount, job.currency), name: job.name, message: msg };
+    }
+    return { eyebrow: '', name: '' };
+  }
+
+  // ---- Queue ----
+  const queue = [];
+  let playing = false;
+
+  function whenShaderReady() {
+    return new Promise(resolve => {
+      if (window.shaderApi) return resolve();
+      window.addEventListener('shaderready', resolve, { once: true });
+    });
+  }
+
+  function processNext() {
+    if (queue.length === 0) {
+      playing = false;
+      window.shaderApi && window.shaderApi.stop();
+      return;
+    }
+    playing = true;
+    const job = queue.shift();
+    whenShaderReady().then(() => showAlert(job));
+  }
+
+  // Timing constants for the state machine (ms).
+  const OPEN_MS   = 1500;
+  const HOLD_MS   = 3600;    // non-message alerts
+  const CLOSE_MS  = 650;
+  const TICKER_SPEED = 150;  // px/s — how fast the message scrolls
+  const TICKER_MIN_MS = 6000;
+
+  function showAlert(job) {
+    const palette = PALETTES[job.type];
+    if (palette) window.shaderApi.setPalette(palette[0], palette[1], palette[2]);
+    window.shaderApi.start();
+
+    banner.classList.remove('type-follower', 'type-sub', 'type-donate');
+    banner.classList.add('type-' + job.type);
+
+    const parts = formatJob(job);
+    eyebrowEl.textContent = parts.eyebrow;
+    primaryEl.innerHTML = parts.number
+      ? `<span class="number">${escapeHTML(parts.number)}</span><span class="divider"></span><span class="name">${escapeHTML(parts.name)}</span>`
+      : `<span class="name">${escapeHTML(parts.name)}</span>`;
+
+    const hasMessage = !!parts.message;
+    if (hasMessage) {
+      messageScroll.textContent = parts.message;
+      banner.classList.add('has-message');
+    } else {
+      messageScroll.textContent = '';
+      banner.classList.remove('has-message');
+    }
+
+    playSound(job.type);
+
+    // Reset state machine and force a reflow so the opening animation restarts.
+    banner.classList.remove('opening', 'visible', 'closing');
+    void banner.offsetWidth;
+    banner.classList.add('opening');
+
+    setTimeout(() => {
+      banner.classList.remove('opening');
+
+      // Compute how long the banner should stay visible. For messages, wait
+      // until the ticker has fully scrolled across (text width + banner width).
+      let holdMs = HOLD_MS;
+      if (hasMessage) {
+        const textWidth = messageScroll.scrollWidth;
+        const distancePx = textWidth + 580;
+        holdMs = Math.max(TICKER_MIN_MS, Math.round(distancePx / TICKER_SPEED * 1000));
+        banner.style.setProperty('--ticker-duration', holdMs + 'ms');
+      }
+
+      banner.classList.add('visible');
+
+      setTimeout(() => {
+        banner.classList.remove('visible');
+        banner.classList.add('closing');
+
+        setTimeout(() => {
+          banner.classList.remove('closing', 'has-message');
+          processNext();
+        }, CLOSE_MS);
+      }, holdMs);
+    }, OPEN_MS);
+  }
+
+  function fireAlert(job) {
+    if (typeof job === 'string') job = { type: 'follower', name: job };
+    queue.push(job);
+    if (!playing) processNext();
+  }
+  window.fireAlert = fireAlert;
+
+  // ---- Follower cooldown (30 min per username) ----
+  // Paid events (sub, donate) pass through — each is a distinct legit event.
+  const COOLDOWN_MS = 30 * 60 * 1000;
+  const lastFollowerAt = new Map();
+  function followerOnCooldown(name) {
+    if (!name) return false;
+    const key = name.toLowerCase();
+    const last = lastFollowerAt.get(key);
+    if (last && (Date.now() - last) < COOLDOWN_MS) return true;
+    lastFollowerAt.set(key, Date.now());
+    return false;
+  }
+
+  // ---- SE: widget load ----
+  window.addEventListener('onWidgetLoad', obj => {
+    applyFieldData(obj && obj.detail && obj.detail.fieldData);
+  });
+  setTimeout(() => {
+    if (window.fieldData && Object.keys(audioByType).length === 0) applyFieldData(window.fieldData);
+  }, 600);
+
+  // ---- SE: events ----
+  window.addEventListener('onEventReceived', obj => {
+    const detail = obj && obj.detail;
+    if (!detail || !detail.event) return;
+    const { listener, event } = detail;
+
+    if (listener === 'follower-latest') {
+      const name = event.name || event.displayName || '';
+      if (followerOnCooldown(name)) return;
+      fireAlert({ type: 'follower', name });
+    }
+    else if (listener === 'subscriber-latest') {
+      const isGift = !!(event.gifted || event.bulkGifted);
+      if (isGift) {
+        fireAlert({
+          type: 'sub',
+          name: event.sender || event.name || event.displayName || '',
+          isGift: true,
+          giftCount: Number(event.amount) || 1,
+        });
+      } else {
+        fireAlert({
+          type: 'sub',
+          name: event.name || event.displayName || '',
+          message: event.message || '',
+        });
+      }
+    }
+    else if (listener === 'tip-latest') {
+      fireAlert({
+        type: 'donate',
+        name: event.name || 'Anonymous',
+        amount: Number(event.amount) || 0,
+        currency: event.currency || 'USD',
+        message: event.message || '',
+      });
+    }
+  });
+
+  // ---- Standalone preview ----
+  if (window === window.parent) {
+    const demos = [
+      { type: 'follower', name: 'new_follower' },
+      { type: 'sub',      name: 'new_sub' },
+      { type: 'sub',      name: 'generous_gifter', isGift: true, giftCount: 10 },
+      { type: 'donate',   name: 'kind_patron',    amount: 25,  currency: 'USD' },
+      { type: 'donate',   name: 'honza',          amount: 500, currency: 'CZK',
+        message: 'Díky za skvělý stream, jen tak dál!' },
+    ];
+    let i = 0;
+    window.addEventListener('load', () => fireAlert(demos[0]));
+    document.addEventListener('click', () => { i = (i + 1) % demos.length; fireAlert(demos[i]); });
+  }
+})();
+</script>
+
+<!-- ============================================================
+     STREAMELEMENTS — FIELDS JSON
+     Paste into the Custom Widget's "Fields" tab.
+     ============================================================
+{
+  "soundFollower": { "type": "sound-input", "label": "Follower sound (optional)", "group": "Sounds" },
+  "soundSub":      { "type": "sound-input", "label": "Sub sound — used for regular subs AND gift subs", "group": "Sounds" },
+  "soundDonate":   { "type": "sound-input", "label": "Donate sound", "group": "Sounds" },
+  "soundVolume":   { "type": "slider", "label": "Sound volume", "value": 80, "min": 0, "max": 100, "step": 5, "group": "Sounds" }
+}
+-->
+
+</body>
+</html>

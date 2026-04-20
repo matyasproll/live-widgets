@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Top Donations + Sub Goal</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@500;700;800&display=swap');
+
+  :root {
+    --bg: rgba(13, 13, 13, 0.92);
+    --border: rgba(245, 245, 240, 0.1);
+    --fg: #F5F5F0;
+    --fg-dim: #6B6B6B;
+    --fg-faint: rgba(245, 245, 240, 0.12);
+    --bar-bg: #1A1A1A;
+    --accent: #FF3D3A;
+  }
+
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: transparent;
+    font-family: 'Inter', system-ui, sans-serif;
+  }
+
+  /* Standalone preview (opened directly in browser, not via SE iframe) */
+  body.standalone {
+    background: #1B1B1F;
+    display: flex; align-items: center; justify-content: center;
+  }
+  body.standalone .widget { width: 320px; height: 230px; }
+
+  .widget {
+    width: 100%; height: 100%; box-sizing: border-box;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+    display: flex; flex-direction: column; gap: 10px;
+    color: var(--fg);
+  }
+
+  .section { display: flex; flex-direction: column; }
+
+  .label {
+    font-size: 9px; font-weight: 800; letter-spacing: 0.12em;
+    color: var(--accent);
+    margin-bottom: 6px;
+  }
+
+  .donations { list-style: none; margin: 0; padding: 0;
+               display: flex; flex-direction: column; gap: 3px; }
+
+  .row {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 13px;
+  }
+
+  .rank {
+    width: 16px; flex-shrink: 0;
+    color: var(--fg-dim);
+  }
+  .name {
+    flex: 1; min-width: 0;
+    color: var(--fg);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .amount {
+    font-weight: 500; flex-shrink: 0;
+  }
+
+  .row.placeholder .name   { color: var(--fg-dim); }
+  .row.placeholder .amount { display: none; }
+
+  .divider {
+    height: 1px; background: var(--fg-faint);
+    flex-shrink: 0;
+  }
+
+  .subgoal {
+    display: flex; align-items: baseline; gap: 4px;
+    margin-bottom: 6px;
+  }
+  .count {
+    font-size: 28px; font-weight: 800; line-height: 1;
+    color: var(--fg); letter-spacing: -0.03em;
+  }
+  .total {
+    font-size: 13px; color: var(--fg-dim);
+  }
+
+  .bar {
+    height: 3px; background: var(--bar-bg);
+    border-radius: 2px; overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%; width: 0%;
+    background: var(--accent);
+    border-radius: 2px;
+  }
+</style>
+</head>
+<body>
+
+<div class="widget">
+  <div class="section">
+    <div class="label">TODAY'S TOP DONATIONS</div>
+    <ol class="donations">
+      <li class="row placeholder"><span class="rank">1</span><span class="name">—</span><span class="amount"></span></li>
+      <li class="row placeholder"><span class="rank">2</span><span class="name">—</span><span class="amount"></span></li>
+      <li class="row placeholder"><span class="rank">3</span><span class="name">—</span><span class="amount"></span></li>
+    </ol>
+  </div>
+
+  <div class="divider"></div>
+
+  <div class="section">
+    <div class="label">TODAY'S SUB GOAL</div>
+    <div class="subgoal">
+      <span class="count">0</span>
+      <span class="total">/10</span>
+    </div>
+    <div class="bar"><div class="bar-fill"></div></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  // Expose the debug API immediately so it survives even if something below
+  // throws during init (sandboxed SE iframes sometimes have quirky localStorage).
+  const api = {};
+  window.__dsw = api;
+  console.log('[dsw] script starting');
+
+  // ---- Config (overridable via SE Fields) ----
+  let SUB_GOAL = 10;
+  const MAX_DONATIONS = 3;
+
+  const KEY_DATE      = 'dsw_date';
+  const KEY_DONATIONS = 'dsw_donations';
+  const KEY_SUBS      = 'dsw_subs';
+
+  let donations = [];
+  let subCount  = 0;
+
+  // Safe localStorage wrappers — SE iframes can throw SecurityError on access.
+  // Falls back to an in-memory store so the widget still works for the session.
+  const mem = {};
+  function lsGet(k)    { try { return localStorage.getItem(k); } catch { return mem[k] == null ? null : mem[k]; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); }     catch { mem[k] = v; } }
+  function lsDel(k)    { try { localStorage.removeItem(k); }     catch { delete mem[k]; } }
+
+  // ---- DOM refs ----
+  const rows     = Array.from(document.querySelectorAll('.donations .row'));
+  const countEl  = document.querySelector('.count');
+  const totalEl  = document.querySelector('.total');
+  const barFill  = document.querySelector('.bar-fill');
+
+  // ---- Persistence (daily reset at midnight) ----
+  const todayKey = () => new Date().toDateString();
+
+  function loadState() {
+    const today = todayKey();
+    if (lsGet(KEY_DATE) !== today) {
+      lsSet(KEY_DATE, today);
+      lsSet(KEY_DONATIONS, '[]');
+      lsSet(KEY_SUBS, '0');
+      donations = [];
+      subCount  = 0;
+      return;
+    }
+    try { donations = JSON.parse(lsGet(KEY_DONATIONS) || '[]'); }
+    catch { donations = []; }
+    subCount = parseInt(lsGet(KEY_SUBS) || '0', 10) || 0;
+  }
+
+  function saveState() {
+    lsSet(KEY_DONATIONS, JSON.stringify(donations));
+    lsSet(KEY_SUBS, String(subCount));
+  }
+
+  // ---- Formatting ----
+  const CURRENCY_SYMBOL = { USD:'$', EUR:'€', GBP:'£', CZK:'Kč' };
+  function formatAmount(amount, currency) {
+    const sym = CURRENCY_SYMBOL[currency] || currency || '';
+    const num = Number(amount) || 0;
+    const str = Number.isInteger(num) ? String(num) : num.toFixed(2);
+    return currency === 'CZK' ? `${str} ${sym}` : `${sym}${str}`;
+  }
+
+  // ---- Mutations ----
+  function addDonation(name, amount, currency) {
+    const amt = Number(amount);
+    if (!name || !isFinite(amt) || amt <= 0) return;
+    donations.push({ name, amount: amt, currency: currency || 'USD' });
+    donations.sort((a, b) => b.amount - a.amount);
+    donations = donations.slice(0, MAX_DONATIONS);
+    saveState();
+    renderDonations();
+  }
+
+  function addSubs(n) {
+    const count = Number(n);
+    if (!isFinite(count) || count < 1) return;
+    subCount += count;
+    saveState();
+    renderSubGoal();
+  }
+
+  // ---- Rendering ----
+  function renderDonations() {
+    rows.forEach((row, i) => {
+      const d = donations[i];
+      const nameEl   = row.querySelector('.name');
+      const amountEl = row.querySelector('.amount');
+      if (d) {
+        row.classList.remove('placeholder');
+        nameEl.textContent   = d.name;
+        amountEl.textContent = formatAmount(d.amount, d.currency);
+      } else {
+        row.classList.add('placeholder');
+        nameEl.textContent   = '—';
+        amountEl.textContent = '';
+      }
+    });
+  }
+
+  function renderSubGoal() {
+    countEl.textContent = subCount;
+    totalEl.textContent = '/' + SUB_GOAL;
+    const pct = Math.min((subCount / SUB_GOAL) * 100, 100);
+    barFill.style.width = pct + '%';
+  }
+
+  // ---- Init ----
+  loadState();
+  renderDonations();
+  renderSubGoal();
+
+  // Check for day-rollover every 60s so a stream running past midnight resets.
+  setInterval(() => {
+    if (lsGet(KEY_DATE) !== todayKey()) {
+      loadState();
+      renderDonations();
+      renderSubGoal();
+    }
+  }, 60 * 1000);
+
+  // ---- SE: widget load (pull config from Fields) ----
+  window.addEventListener('onWidgetLoad', function (obj) {
+    const fd = (obj && obj.detail && obj.detail.fieldData) || {};
+    if (fd.subGoal)     SUB_GOAL = Number(fd.subGoal) || SUB_GOAL;
+    if (fd.accentColor) document.documentElement.style.setProperty('--accent', fd.accentColor);
+    renderSubGoal();
+  });
+
+  // ---- SE: events (live updates from real viewers AND emulate) ----
+  window.addEventListener('onEventReceived', function (obj) {
+    const detail = obj && obj.detail;
+    if (!detail || !detail.event) return;
+    const { listener, event } = detail;
+
+    if (listener === 'tip-latest') {
+      addDonation(
+        event.name || 'Anonymous',
+        parseFloat(event.amount),
+        event.currency || 'USD'
+      );
+    }
+    else if (listener === 'subscriber-latest') {
+      // Bulk/gift subs: event.amount is the count of gifts. Regular sub: 1.
+      const isGift = !!(event.gifted || event.bulkGifted);
+      const n = isGift ? (Number(event.amount) || 1) : 1;
+      addSubs(n);
+    }
+  });
+
+  // ---- Debug helpers (call from browser console) ----
+  // __dsw.reset(), __dsw.testDonate(amt, name, cur), __dsw.testSub(n), __dsw.state()
+  api.reset = function () {
+    lsDel(KEY_DATE); lsDel(KEY_DONATIONS); lsDel(KEY_SUBS);
+    loadState();
+    renderDonations();
+    renderSubGoal();
+  };
+  api.testDonate = function (amount = 25, name = 'TestDonor', currency = 'USD') {
+    addDonation(name, amount, currency);
+  };
+  api.testSub = function (n = 1) { addSubs(n); };
+  api.state = function () { return { donations: [...donations], subCount, SUB_GOAL }; };
+
+  console.log('[dsw] ready — use __dsw.testDonate(50) or __dsw.testSub(1)');
+
+  // ---- Standalone preview ----
+  // Open this HTML directly in a browser → body gets .standalone class so the
+  // widget is visible on a dark page. Click cycles through demo data.
+  if (window === window.parent) {
+    document.body.classList.add('standalone');
+    const demos = [
+      () => addDonation('alex',    25,  'USD'),
+      () => addDonation('mira',    150, 'USD'),
+      () => addSubs(1),
+      () => addDonation('leo',     75,  'EUR'),
+      () => addSubs(5),
+      () => addDonation('blanka',  10,  'USD'),
+      () => addSubs(3),
+    ];
+    let i = 0;
+    document.addEventListener('click', () => {
+      demos[i % demos.length]();
+      i++;
+    });
+    console.log('[dsw] standalone preview — click anywhere to simulate events, __dsw.reset() to wipe');
+  }
+})();
+</script>
+
+<!-- ============================================================
+     STREAMELEMENTS — FIELDS JSON
+     Paste into the Custom Widget's "Fields" tab, replacing the default.
+     ============================================================
+{
+  "subGoal":     { "type": "number",      "label": "Daily sub goal",  "value": 10, "min": 1 },
+  "accentColor": { "type": "colorpicker", "label": "Accent color",    "value": "#FF3D3A" }
+}
+-->
+
+</body>
+</html>

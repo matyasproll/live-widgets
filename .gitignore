@@ -1,0 +1,17 @@
+# macOS
+.DS_Store
+
+# Claude Code per-user settings
+.claude/settings.local.json
+
+# Audio assets — copyrighted, streamer uploads separately to StreamElements
+*.mp3
+*.wav
+*.ogg
+*.m4a
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+Thumbs.db
